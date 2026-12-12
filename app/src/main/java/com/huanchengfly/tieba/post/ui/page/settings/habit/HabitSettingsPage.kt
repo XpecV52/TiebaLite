@@ -281,7 +281,7 @@ fun HabitSettingsPage(
                 SwitchPref(
                     key = "postOrReplyWarning",
                     title = stringResource(id = R.string.title_post_or_reply_warning),
-                    defaultChecked = true,
+                    defaultChecked = false,
                 ) {
                     LeadingIcon {
                         AvatarIcon(

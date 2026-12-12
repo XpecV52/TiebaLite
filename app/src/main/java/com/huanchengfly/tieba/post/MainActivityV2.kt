@@ -126,6 +126,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -158,6 +159,10 @@ fun rememberBottomSheetNavigator(
 @AndroidEntryPoint
 class MainActivityV2 : BaseComposeActivity() {
     private val handler = Handler(Looper.getMainLooper())
+    private val notificationPermissionRequest = Runnable {
+        // 通知深链可能重建任务栈，退出中的 Activity 不能再弹出权限请求。
+        if (!isFinishing && !isDestroyed) requestNotificationPermission()
+    }
     private val newMessageReceiver: BroadcastReceiver = NewMessageReceiver()
 
     private val notificationCountFlow: MutableSharedFlow<Int> =
@@ -202,6 +207,7 @@ class MainActivityV2 : BaseComposeActivity() {
 
     private var direction: Direction? = null
     private var waitingNavCollectorToNavigate = AtomicBoolean(false)
+    private var pendingDeepLinkIntent: Intent? = null
     private var myNavController: NavHostController? = null
         set(value) {
             field = value
@@ -216,6 +222,14 @@ class MainActivityV2 : BaseComposeActivity() {
                                 direction = null
                             }
                         }
+                }
+            }
+            val pendingIntent = pendingDeepLinkIntent
+            if (value != null && pendingIntent != null) {
+                pendingDeepLinkIntent = null
+                launch {
+                    value.currentDestinationFlow.first()
+                    value.handleDeepLink(pendingIntent)
                 }
             }
         }
@@ -251,10 +265,11 @@ class MainActivityV2 : BaseComposeActivity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        intent?.let {
-            if (!checkIntent(it)) {
-                myNavController?.handleDeepLink(it)
-            }
+        if (intent != null && !checkIntent(intent)) {
+            // singleTop 收到新链接时，界面可能还没有完成首次组合。
+            val controller = myNavController
+            if (controller == null) pendingDeepLinkIntent = intent
+            else controller.handleDeepLink(intent)
         }
     }
 
@@ -307,9 +322,13 @@ class MainActivityV2 : BaseComposeActivity() {
             val jobScheduler = getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             jobScheduler.schedule(builder.build())
         }
-        handler.postDelayed({
-            requestNotificationPermission()
-        }, 100)
+        handler.postDelayed(notificationPermissionRequest, 100)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(notificationPermissionRequest)
+        runCatching { unregisterReceiver(newMessageReceiver) }
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -320,7 +339,8 @@ class MainActivityV2 : BaseComposeActivity() {
         launch {
             ClientUtils.setActiveTimestamp()
         }
-        intent?.let { checkIntent(it) }
+        // NavHost 首次设置导航图时会自动处理启动 Intent 中的 tblite 深链。
+        if (savedInstanceState == null) intent?.let { checkIntent(it) }
     }
 
     override fun onCreateContent(systemUiController: SystemUiController) {

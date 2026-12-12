@@ -5,6 +5,9 @@ import android.app.IntentService
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
@@ -34,10 +37,52 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
     override val coroutineContext: CoroutineContext
         get() = Dispatchers.Main + job
 
-    private var lastSignData: SignDataBean? = null
+    private var lastError: String? = null
 
     private val notificationManager: NotificationManagerCompat by lazy {
         NotificationManagerCompat.from(this)
+    }
+
+    // 签到进度通知节流：并发签到会在短时间内触发大量进度回调，
+    // 合并为最多每 NOTIFY_MIN_INTERVAL_MS 毫秒刷新一次，且始终展示最新状态
+    private val notifyHandler = Handler(Looper.getMainLooper())
+    private var pendingNotify: Pair<String, String?>? = null
+    private var notifyScheduled = false
+    private var lastNotifyTime = 0L
+    private val notifyFlushRunnable = Runnable { flushPendingNotification() }
+
+    private fun flushPendingNotification() {
+        notifyScheduled = false
+        val (title, text) = pendingNotify ?: return
+        lastNotifyTime = SystemClock.elapsedRealtime()
+        updateNotification(title, text)
+    }
+
+    private fun cancelPendingNotification() {
+        notifyHandler.removeCallbacks(notifyFlushRunnable)
+        notifyScheduled = false
+        pendingNotify = null
+    }
+
+    private fun updateNotificationThrottled(title: String, text: String?) {
+        pendingNotify = title to text
+        if (!notifyScheduled) {
+            val waited = SystemClock.elapsedRealtime() - lastNotifyTime
+            if (waited >= NOTIFY_MIN_INTERVAL_MS) {
+                flushPendingNotification()
+            } else {
+                notifyHandler.postDelayed(
+                    notifyFlushRunnable,
+                    NOTIFY_MIN_INTERVAL_MS - waited
+                )
+                notifyScheduled = true
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,7 +107,7 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
                 runBlocking {
                     SingleAccountSigner(
                         this@OKSignService,
-                        AccountUtil.getLoginInfo()!!
+                        loginInfo
                     )
                         .apply {
                             setProgressListener(this@OKSignService)
@@ -72,7 +117,8 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
             } else {
                 updateNotification(
                     getString(R.string.title_oksign_fail),
-                    getString(R.string.text_login_first)
+                    getString(R.string.text_login_first),
+                    null
                 )
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
             }
@@ -95,7 +141,6 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
     }
 
     private fun buildNotification(title: String, text: String?): NotificationCompat.Builder {
-        createNotificationChannel()
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setForegroundServiceBehavior(FOREGROUND_SERVICE_IMMEDIATE)
             .setContentText(text)
@@ -165,12 +210,12 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        cancelPendingNotification()
         coroutineContext.cancel()
     }
 
     override fun onProgressStart(signDataBean: SignDataBean, current: Int, total: Int) {
-        lastSignData = signDataBean
-        updateNotification(
+        updateNotificationThrottled(
             getString(
                 R.string.title_signing_progress,
                 signDataBean.userName,
@@ -190,11 +235,11 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
         current: Int,
         total: Int
     ) {
-        updateNotification(
+        updateNotificationThrottled(
             getString(
                 R.string.title_signing_progress,
                 signDataBean.userName,
-                current + 1,
+                current,
                 total
             ),
             if (signResultBean.userInfo?.signBonusPoint != null)
@@ -209,37 +254,43 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
     }
 
     override fun onFinish(success: Boolean, signedCount: Int, total: Int) {
+        cancelPendingNotification()
+        val text = when {
+            !success && total == 0 -> lastError ?: getString(R.string.text_login_first)
+            total == 0 -> getString(R.string.text_oksign_no_signable)
+            else -> listOfNotNull(
+                getString(R.string.text_oksign_done, signedCount),
+                lastError
+            ).joinToString("\n")
+        }
+        lastError = null
         updateNotification(
-            getString(R.string.title_oksign_finish),
-            if (total > 0) getString(
-                R.string.text_oksign_done,
-                signedCount
-            ) else getString(R.string.text_oksign_no_signable),
+            getString(if (success) R.string.title_oksign_finish else R.string.title_oksign_fail),
+            text,
             packageManager.getLaunchIntentForPackage(packageName)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
         )
-        sendBroadcast(Intent(ACTION_SIGN_SUCCESS_ALL))
+        if (success) sendBroadcast(Intent(ACTION_SIGN_SUCCESS_ALL))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
     }
 
-    override fun onFailure(current: Int, total: Int, errorCode: Int, errorMsg: String) {
-        lastSignData.let {
-            if (it == null) {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-                updateNotification(getString(R.string.title_oksign_fail), errorMsg)
-            } else {
-                updateNotification(
-                    getString(
-                        R.string.title_signing_progress,
-                        it.userName,
-                        current + 1,
-                        total
-                    ),
-                    getString(R.string.text_singing_progress_fail, it.forumName, errorMsg)
-                )
-            }
+    override fun onFailure(
+        signDataBean: SignDataBean?,
+        current: Int,
+        total: Int,
+        errorCode: Int,
+        errorMsg: String
+    ) {
+        if (signDataBean == null) {
+            lastError = errorMsg
+            return
         }
+        lastError = getString(R.string.text_singing_progress_fail, signDataBean.forumName, errorMsg)
+        updateNotificationThrottled(
+            getString(R.string.title_signing_progress, signDataBean.userName, current, total),
+            lastError
+        )
     }
 
     companion object {
@@ -252,6 +303,7 @@ class OKSignService : IntentService(TAG), CoroutineScope, ProgressListener {
         const val TAG = "OKSignService"
         const val NOTIFICATION_CHANNEL_ID = "1"
         const val NOTIFICATION_ID = 1
+        private const val NOTIFY_MIN_INTERVAL_MS = 250L
         const val ACTION_SIGN_SUCCESS_ALL =
             "com.huanchengfly.tieba.post.service.action.SIGN_SUCCESS_ALL"
         const val ACTION_START_SIGN = "com.huanchengfly.tieba.post.service.action.ACTION_SIGN_START"

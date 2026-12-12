@@ -46,9 +46,11 @@ import com.huanchengfly.tieba.post.R
 import com.huanchengfly.tieba.post.api.models.protos.SubPostList
 import com.huanchengfly.tieba.post.api.models.protos.User
 import com.huanchengfly.tieba.post.api.models.protos.bawuType
+import com.huanchengfly.tieba.post.arch.GlobalEvent
 import com.huanchengfly.tieba.post.arch.ImmutableHolder
 import com.huanchengfly.tieba.post.arch.collectPartialAsState
 import com.huanchengfly.tieba.post.arch.onEvent
+import com.huanchengfly.tieba.post.arch.onGlobalEvent
 import com.huanchengfly.tieba.post.arch.pageViewModel
 import com.huanchengfly.tieba.post.arch.wrapImmutable
 import com.huanchengfly.tieba.post.ui.common.theme.compose.ExtendedTheme
@@ -214,11 +216,18 @@ internal fun SubPostsContent(
         initial = true
     )
 
+    // 从消息列表等入口跳转进来时 postId/forumId 导航参数可能为 0L，
+    // 数据加载完成后统一用响应里的真实楼层 ID / 吧 ID
+    val currentForumId = forum?.get { id }?.takeIf { it != 0L } ?: forumId
+    val currentPostId = post?.get { id }?.takeIf { it != 0L } ?: postId
+
     val lazyListState = rememberLazyListState()
+    var scrollTarget by remember(viewModel, subPostId) { mutableStateOf(subPostId) }
 
     viewModel.onEvent<SubPostsUiEvent.ScrollToSubPosts> {
         delay(20)
-        lazyListState.scrollToItem(2 + subPosts.indexOfFirst { it.id == subPostId })
+        val index = subPosts.indexOfFirst { it.id == scrollTarget }
+        if (index >= 0) lazyListState.scrollToItem(2 + index)
     }
 
     val confirmDeleteDialogState = rememberDialogState()
@@ -230,10 +239,10 @@ internal fun SubPostsContent(
                 val isSelfPost = post?.get { author_id } == account?.uid?.toLongOrNull()
                 viewModel.send(
                     SubPostsUiIntent.DeletePost(
-                        forumId = forumId,
+                        forumId = currentForumId,
                         forumName = forum?.get { name }.orEmpty(),
                         threadId = threadId,
-                        postId = postId,
+                        postId = currentPostId,
                         deleteMyPost = isSelfPost,
                         tbs = anti?.get { tbs },
                     )
@@ -243,10 +252,10 @@ internal fun SubPostsContent(
                     deleteSubPost!!.get { author_id } == account?.uid?.toLongOrNull()
                 viewModel.send(
                     SubPostsUiIntent.DeletePost(
-                        forumId = forumId,
+                        forumId = currentForumId,
                         forumName = forum?.get { name }.orEmpty(),
                         threadId = threadId,
-                        postId = postId,
+                        postId = currentPostId,
                         subPostId = deleteSubPost!!.get { id },
                         deleteMyPost = isSelfSubPost,
                         tbs = anti?.get { tbs },
@@ -272,18 +281,19 @@ internal fun SubPostsContent(
         ReplyDialog(args = currentReplyArgs!!, state = replyDialogState)
     }
 
-//    onGlobalEvent<GlobalEvent.ReplySuccess>(
-//        filter = { it.threadId == threadId && it.postId == postId }
-//    ) { event ->
-//        viewModel.send(
-//            SubPostsUiIntent.Load(
-//                forumId,
-//                threadId,
-//                postId,
-//                subPostId.takeIf { loadFromSubPost } ?: 0L
-//            )
-//        )
-//    }
+    onGlobalEvent<GlobalEvent.ReplySuccess>(
+        filter = { it.threadId == threadId && it.postId == currentPostId }
+    ) { event ->
+        scrollTarget = event.newSubPostId ?: subPostId
+        viewModel.send(
+            SubPostsUiIntent.Load(
+                forumId = currentForumId,
+                threadId = threadId,
+                postId = currentPostId,
+                subPostId = scrollTarget
+            )
+        )
+    }
 
     fun showReplyDialog(args: ReplyArgs) {
         currentReplyArgs = args
@@ -321,9 +331,9 @@ internal fun SubPostsContent(
                             IconButton(onClick = {
                                 navigator.navigate(
                                     ThreadPageDestination(
-                                        forumId = forumId,
+                                        forumId = currentForumId,
                                         threadId = threadId,
-                                        postId = postId
+                                        postId = currentPostId
                                     )
                                 )
                             }) {
@@ -360,15 +370,14 @@ internal fun SubPostsContent(
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(ExtendedTheme.colors.bottomBarSurface)
                                     .clickable {
-                                        val fid = forum?.get { id } ?: forumId
                                         val forumName = forum?.get { name }
-                                        if (!forumName.isNullOrEmpty()) {
+                                        if (!forumName.isNullOrEmpty() && currentPostId != 0L) {
                                             showReplyDialog(
                                                 ReplyArgs(
-                                                    forumId = fid,
+                                                    forumId = currentForumId,
                                                     forumName = forumName,
                                                     threadId = threadId,
-                                                    postId = postId,
+                                                    postId = currentPostId,
                                                 )
                                             )
                                         }
@@ -402,9 +411,9 @@ internal fun SubPostsContent(
                 onLoadMore = {
                     viewModel.send(
                         SubPostsUiIntent.LoadMore(
-                            forumId,
+                            currentForumId,
                             threadId,
-                            postId,
+                            currentPostId,
 //                            subPostId,
                             page = currentPage + 1,
                         )
@@ -430,9 +439,9 @@ internal fun SubPostsContent(
                                         val hasAgreed = it.get { agree?.hasAgree != 0 }
                                         viewModel.send(
                                             SubPostsUiIntent.Agree(
-                                                forumId,
+                                                currentForumId,
                                                 threadId,
-                                                postId,
+                                                currentPostId,
                                                 agree = !hasAgreed
                                             )
                                         )
@@ -440,10 +449,10 @@ internal fun SubPostsContent(
                                     onReplyClick = {
                                         showReplyDialog(
                                             ReplyArgs(
-                                                forumId = forumId,
+                                                forumId = currentForumId,
                                                 forumName = forum?.get { name } ?: "",
                                                 threadId = threadId,
-                                                postId = postId,
+                                                postId = currentPostId,
                                                 replyUserId = it.author?.id ?: it.author_id,
                                                 replyUserName = it.author?.nameShow.takeIf { name -> !name.isNullOrEmpty() }
                                                     ?: it.author?.name,
@@ -495,9 +504,9 @@ internal fun SubPostsContent(
                                 val hasAgreed = it.agree?.hasAgree != 0
                                 viewModel.send(
                                     SubPostsUiIntent.Agree(
-                                        forumId,
+                                        currentForumId,
                                         threadId,
-                                        postId,
+                                        currentPostId,
                                         subPostId = it.id,
                                         agree = !hasAgreed
                                     )
@@ -506,10 +515,10 @@ internal fun SubPostsContent(
                             onReplyClick = {
                                 showReplyDialog(
                                     ReplyArgs(
-                                        forumId = forumId,
+                                        forumId = currentForumId,
                                         forumName = forum?.get { name } ?: "",
                                         threadId = threadId,
-                                        postId = postId,
+                                        postId = currentPostId,
                                         subPostId = it.id,
                                         replyUserId = it.author?.id ?: it.author_id,
                                         replyUserName = it.author?.nameShow.takeIf { name -> !name.isNullOrEmpty() }

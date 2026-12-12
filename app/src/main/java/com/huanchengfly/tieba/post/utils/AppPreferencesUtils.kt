@@ -150,7 +150,7 @@ open class AppPreferencesUtils private constructor(ctx: Context) {
     var oldTheme by DataStoreDelegates.string(key = "old_theme")
 
     var oksignSlowMode by DataStoreDelegates.boolean(
-        defaultValue = true,
+        defaultValue = false,
         key = "oksign_slow_mode"
     )
 
@@ -164,7 +164,7 @@ open class AppPreferencesUtils private constructor(ctx: Context) {
         key = "pic_watermark_type",
     )
 
-    var postOrReplyWarning by DataStoreDelegates.boolean(defaultValue = true)
+    var postOrReplyWarning by DataStoreDelegates.boolean(defaultValue = false)
 
     var radius by DataStoreDelegates.int(defaultValue = 8)
 

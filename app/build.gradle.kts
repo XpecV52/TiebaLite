@@ -74,6 +74,9 @@ android {
                     signingConfigs.getByName("config")
                 else signingConfigs.getByName("debug")
         }
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -132,6 +135,10 @@ android {
 }
 
 dependencies {
+    // ZXing 3.3 supports this project's minSdk 21 without core library desugaring.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    implementation("com.google.zxing:core:3.3.0")
+
     //Local Files
 //    implementation fileTree(include: ["*.jar"], dir: "libs")
 
@@ -173,7 +180,7 @@ dependencies {
     implementation(zoomimage.compose.sketch)
 
     implementation(compose.bom)
-    androidTestImplementation(compose.bom)
+    androidTestImplementation(platform(compose.bom))
 
     runtimeOnly(compose.runtime.tracing)
     implementation(compose.animation)
@@ -215,6 +222,7 @@ dependencies {
     implementation(androidx.appcompat)
     implementation(androidx.annotation)
     implementation(androidx.browser)
+    implementation("androidx.webkit:webkit:1.10.0")
     implementation(androidx.constraintlayout)
     implementation(androidx.core)
     implementation(androidx.core.splashscreen)

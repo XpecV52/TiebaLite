@@ -79,6 +79,7 @@ class NotifyJobService : JobService() {
                             CHANNEL_REPLY,
                             CHANNEL_REPLY_NAME,
                             Intent(ACTION_VIEW, Uri.parse("tblite://notifications/0"))
+                                .setPackage(packageName)
                         )
                     }
                     if ("0" != msgBean.message?.atMe) {
@@ -101,6 +102,7 @@ class NotifyJobService : JobService() {
                             CHANNEL_AT,
                             CHANNEL_AT_NAME,
                             Intent(ACTION_VIEW, Uri.parse("tblite://notifications/1"))
+                                .setPackage(packageName)
                         )
                     }
                     sendBroadcast(

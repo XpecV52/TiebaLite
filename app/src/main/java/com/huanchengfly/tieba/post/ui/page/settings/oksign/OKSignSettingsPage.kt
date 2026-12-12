@@ -90,7 +90,7 @@ fun OKSignSettingsPage(
                     },
                     key = "oksign_slow_mode",
                     title = stringResource(id = R.string.title_oksign_slow_mode),
-                    defaultChecked = true,
+                    defaultChecked = false,
                     summaryOn = stringResource(id = R.string.summary_oksign_slow_mode_on),
                     summaryOff = stringResource(id = R.string.summary_oksign_slow_mode),
                 )
